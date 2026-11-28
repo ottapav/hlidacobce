@@ -9,7 +9,7 @@ import urllib.request
 os.environ["HLIDACOBCE_CACHE"] = tempfile.mkdtemp()
 os.environ["HLIDAC_TOKEN"] = "demo-token"
 
-from hlidacobce import contracts, csu, demo, diag, elections, funding, hlidac, net, schools, server, tabs, util, webcheck  # noqa: E402
+from hlidacobce import contracts, csi, csu, demo, diag, elections, funding, hlidac, net, schools, server, tabs, util, webcheck  # noqa: E402
 
 
 class Base(unittest.TestCase):
@@ -165,29 +165,88 @@ class TestModules(Base):
             csu.USE_API = True
             net.set_demo(True)
 
+    def test_elections_real_party_attributes(self):
+        xml = ('<VYSLEDKY_OBEC><OBEC><VYSLEDEK><UCAST ZAPSANI_VOLICI="1986" VYDANE_OBALKY="1210" ODEVZDANE_OBALKY="1206" PLATNE_HLASY="1200"/>'
+               '<VOLEBNI_STRANA POR_STR_HLAS_LIST="1" NAZEV_STRANY="Nezávislí" HLASY="4621" HLASY_PROC="27.08" KANDIDATU_POCET="15" ZASTUPITELE_POCET="4">'
+               '<ZASTUPITEL PORADOVE_CISLO="1" HLASY="387"/></VOLEBNI_STRANA></VYSLEDEK></OBEC></VYSLEDKY_OBEC>')
+        r = elections.parse_result(io.BytesIO(xml.encode("utf-8")))
+        self.assertEqual(r["parties"], [{"name": "Nezávislí", "votes": 4621, "mandates": 4}])  # hlasy ne podle POR_STR_HLAS_LIST, mandáty z ZASTUPITELE_POCET
+
+    def test_csi_in_school_tab_and_web(self):
+        cards = tabs.tab_school("zs", demo.SKOLA_ICO)["cards"]
+        self.assertIn("Kontakty a údaje (Česká školní inspekce)", [c["title"] for c in cards])
+        r = webcheck.find_site("70000008", "Základní škola Ukázkov Nový", "zs")  # web jen z ČŠI, nedostupný -> chyba, protože zdroj je důvěryhodný
+        self.assertEqual((r["status"], r["url"]), ("unreachable", "http://down.demo"))
+        self.assertEqual(webcheck.find_site("70000008", "Základní škola Ukázkov Nový")["status"], "unverified")  # bez druhu zařízení se ČŠI nedotazuje
+
     def test_csu(self):
         c = csu.population_card(demo.KOD_OBCE)
         self.assertEqual(c["status"], "info")
         self.assertEqual(len(c["blocks"][0]["rows"]), 5)
         self.assertEqual(csu.population_card("")["status"], "error")
 
-    def test_schools_from_hlidac(self):
-        zs = schools.schools_for_obec(demo.OBEC_ICO, "zs")
+    def test_schools_from_csi(self):
+        zs = schools.schools_for_obec(demo.OBEC_ICO, "zs")  # stejnojmenná obec „Ukázkov Nový“ se odfiltruje (přesný název obce)
         ms = schools.schools_for_obec(demo.OBEC_ICO, "ms")
+        self.assertEqual([s["ico"] for s in zs], [demo.SKOLA_ICO])
+        self.assertEqual(sorted(s["ico"] for s in ms), sorted([demo.SKOLA_ICO, "70000003"]))
+        self.assertEqual((zs[0]["source"], zs[0]["red_izo"], zs[0]["web"]), ("ČŠI (InspIS PORTÁL)", "600000002", "https://skola.demo"))
+
+    def test_csi_seat_must_match_obec(self):
+        orig = csi.ares.basic
+        csi.ares.basic = lambda ico: {**orig(ico), "kod_obce": "123"} if ico != demo.OBEC_ICO else orig(ico)
+        try:
+            with self.assertRaises(net.ApiError):
+                csi.schools(demo.OBEC_ICO, "zs")
+        finally:
+            csi.ares.basic = orig
+
+    def test_csi_parse(self):
+        rows, total = csi.parse_rows('<div>Bylo nalezeno <strong>1</strong> škol.</div><table><tr><th>x</th></tr>'
+                                     '<tr class=alt><td><a class="instLink" href="/School/600044912">Mate&#345;sk&#225; škola</a></td><td>Velk&#253; Osek</td><td>Masarykova 671</td></tr></table>')
+        self.assertEqual((total, rows), (1, [{"redizo": "600044912", "name": "Mateřská škola", "city": "Velký Osek", "street": "Masarykova 671"}]))
+        p = csi.parse_profile("<p>Název školy: MŠ Plzeň Adresa školy: Ulice: Manětínská 37 Obec: Plzeň Kraj: Plzeňský Kontakt na školu Telefon: 721 382 811 "
+                              "Email: a@b.cz Web: https://ms60.plzen.eu/ IČ: 70940908 RED-IZO: 600069036 Zřizovatel: Statutární město Plzeň Typ zřizovatele: Obec IZO: 1</p>")
+        self.assertEqual((p["ico"], p["red_izo"], p["web"], p["email"], p["phone"], p["founder"], p["city"]),
+                         ("70940908", "600069036", "https://ms60.plzen.eu/", "a@b.cz", "721 382 811", "Statutární město Plzeň", "Plzeň"))
+        p = csi.parse_profile("<p>Web: IČ: 70940908 RED-IZO: 600069036</p>")  # prázdný web se nesmí splést s dalším popiskem
+        self.assertEqual(p["web"], "")
+        self.assertEqual(csi.obec_core_name("Statutární město Plzeň"), "Plzeň")
+
+    def test_csi_website_by_ico_and_card(self):
+        self.assertEqual(csi.websites_by_ico(demo.SKOLA_ICO), ["https://skola.demo"])
+        self.assertEqual(csi.websites_by_ico("70000003"), [])
+        c = tabs.csi_card(demo.SKOLA_ICO)
+        self.assertEqual(c["status"], "info")
+        self.assertIn("info@skola.demo", json.dumps(c, ensure_ascii=False))
+        self.assertEqual(tabs.csi_card("12345678")["status"], "warn")
+
+    def test_schools_from_hlidac(self):
+        zs = [e for e in schools.schools_from_hlidac(demo.OBEC_ICO) if "zs" in e["kinds"]]
+        ms = [e for e in schools.schools_from_hlidac(demo.OBEC_ICO) if "ms" in e["kinds"]]
         self.assertEqual([s["ico"] for s in zs], [demo.SKOLA_ICO])
         self.assertEqual(sorted(s["ico"] for s in ms), sorted([demo.SKOLA_ICO, "70000003"]))  # technické služby se vyřadí
         self.assertEqual(zs[0]["source"], "Hlídač státu")
 
     def test_schools_from_ares(self):
-        r = schools.schools_for_obec("00100002", "zs")  # Hlídač stránku nemá (404) -> ARES podle sídla
-        self.assertEqual([x["ico"] for x in r], ["70000008"])
+        r = schools.schools_from_ares("00100002")
+        self.assertEqual([x["ico"] for x in r if "zs" in x["kinds"]], ["70000008"])
         self.assertTrue(r[0]["source"].startswith("ARES"))
+
+    def test_schools_fallback_when_csi_down(self):
+        orig = schools.SOURCES
+        schools.SOURCES = (("ČŠI", lambda i, k: (_ for _ in ()).throw(net.ApiError("výpadek"))),) + orig[1:]
+        try:
+            r = schools.schools_for_obec(demo.OBEC_ICO, "zs")
+        finally:
+            schools.SOURCES = orig
+        self.assertEqual(r[0]["source"], "Hlídač státu")
 
     def test_schools_error_lists_reasons(self):
         with self.assertRaises(net.ApiError) as cm:
             schools.schools_for_obec("00100003", "zs")
-        self.assertIn("Hlídač státu", str(cm.exception))
-        self.assertIn("ARES", str(cm.exception))
+        for name in ("ČŠI", "Hlídač státu", "ARES"):
+            self.assertIn(name, str(cm.exception))
 
     def test_hlidac_links_case_insensitive(self):
         html = '<a href="/Subjekt/46390529">Masarykova základní škola Velký Osek, okres Kolín</a><a href="/Subjekt/Index/70926735">Mateřská škola Velký Osek</a>'
@@ -390,10 +449,10 @@ class TestDiag(Base):
 
 
 class TestDiagCsi(Base):
-    def test_csi_probe_does_not_crash(self):
-        d = diag.selftest(only="csi")  # v demo režimu zdroj není, kroky selžou řízeně
-        self.assertEqual(d["ok"] + d["failed"], 5)
-
+    def test_csi_step(self):
+        d = diag.selftest(demo.OBEC_ICO, only="csi")
+        self.assertEqual((d["only"], d["failed"]), ("csi", 0))
+        self.assertEqual(d["steps"][0]["count"], 2)  # ČŠI MŠ
 
 class TestServer(Base):
     @classmethod
@@ -416,6 +475,12 @@ class TestServer(Base):
                 return r.status, r.read()
         except urllib.error.HTTPError as ex:
             return ex.code, ex.read()
+
+    def test_logo_served(self):
+        for path in ("/favicon.ico", "/static/favicon.png", "/static/logo-192.png"):
+            s, b = self.get(path)
+            self.assertEqual(s, 200, path)
+            self.assertTrue(b[:4] in (b"\x89PNG", b"\x00\x00\x01\x00"), path)
 
     def test_static(self):
         for p, mark in (("/", "Hlídač obce".encode()), ("/static/app.js", b"use strict"), ("/static/style.css", b"--bg")):

@@ -59,8 +59,8 @@ def parse_result(stream):
     for el in root.iter():
         a = {k.upper(): v for k, v in el.attrib.items()}
         nm = next((a[k] for k in ("NAZ_STR", "NAZEV_STRANY", "NAZEV_STR", "NAZEV") if a.get(k)), None)
-        mk = next((k for k in a if "MANDAT" in k), None)
-        hk = next((k for k in a if "HLAS" in k and "PROC" not in k), None)
+        mk = next((k for k in ("ZASTUPITELE_POCET",) if k in a), None) or next((k for k in a if "MANDAT" in k), None)
+        hk = next((k for k in ("HLASY", "POCET_HLASU") if k in a), None) or next((k for k in a if "HLAS" in k and "PROC" not in k and "POR_" not in k), None)
         if not nm or not (mk or hk):
             continue
         row = {"name": nm, "votes": _num(a.get(hk)) if hk else None, "mandates": _num(a[mk]) if mk else None}

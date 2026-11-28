@@ -7,7 +7,7 @@ import sys
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 
-from . import ares, contracts, csu, elections, funding, net, schools, sources, webcheck
+from . import ares, contracts, csi, csu, elections, funding, net, schools, sources, webcheck
 from .cards import card, kv, today_str
 from .util import cz_date, norm_ico
 
@@ -63,6 +63,25 @@ def _web_cards(ico, kind, name):
     return _guard("Web a povinně zveřejňované informace", webcheck.SRC, webcheck.web_cards_for_ico, ico, kind, name)
 
 
+def csi_card(ico):
+    """Kontakty a údaje školy z InspIS PORTÁLu ČŠI (hledá se podle IČO)."""
+    title = "Kontakty a údaje (Česká školní inspekce)"
+    try:
+        profs = csi.by_ico(ico)
+    except net.ApiError as ex:
+        return card(title, csi.SRC, "error", today_str(), f"Portál ČŠI se nepodařilo načíst ({ex}).")
+    if not profs:
+        return card(title, csi.SRC, "warn", today_str(), "Zařízení s tímto IČO jsem v InspIS PORTÁLu nenašel.", [], [("Vyhledávání škol v InspIS PORTÁLu", csi.PORTAL + "/Search/School")])
+    blocks, links = [], []
+    for p in profs:
+        blocks.append(kv([("Název", p["name"]), ("RED-IZO", p["red_izo"]), ("Adresa", ", ".join(x for x in (p["street"], p["city"]) if x)),
+                          ("Telefon", p["phone"]), ("E-mail", p["email"]), ("Web", p["web"]),
+                          ("Zřizovatel", " – ".join(x for x in (p["founder"], p["founder_type"]) if x))]))
+        links.append((f"Profil v InspIS PORTÁLu (inspekční zprávy): {p['name'][:50]}", p["url"]))
+    return card(title, csi.SRC, "info", today_str(), None, blocks, links,
+                ["Údaje si do portálu vyplňuje škola sama; inspekce je neověřuje. Web z profilu aplikace dál ověřuje podle obsahu stránky."])
+
+
 def search_obce(q):
     try:
         return {"obce": [{k: v for k, v in o.items() if k != "founded"} for o in ares.search_obce(q)], "error": None}
@@ -103,5 +122,6 @@ def tab_school(kind, ico):
     ico = norm_ico(ico)
     ident, b = _identity(ico, f"{KIND_LABEL[kind]} – základní údaje (ARES)")
     name = b["name"] if b else ""
-    return {"cards": [ident] + _parallel(lambda: _web_cards(ico, kind, name), lambda: _hlidac_cards(ico, True, contracts.SCHOOL_NOTE))
+    return {"cards": [ident] + _parallel(lambda: _guard("Kontakty a údaje (ČŠI)", csi.SRC, csi_card, ico) + _web_cards(ico, kind, name),
+                                         lambda: _hlidac_cards(ico, True, contracts.SCHOOL_NOTE))
             + sources.school_link_cards(kind)}

@@ -24,7 +24,9 @@ def _ares_all():
     return {
         OBEC_ICO: _subject(OBEC_ICO, "Obec Ukázkov", "801", "1990-11-24", KOD_OBCE),
         "00100002": _subject("00100002", "Městys Ukázkov Nový", "801", "1990-11-24", "888888"),
-        SKOLA_ICO: _subject(SKOLA_ICO, "Základní škola a mateřská škola Ukázkov, příspěvková organizace", "331", "2003-01-01"),
+        SKOLA_ICO: _subject(SKOLA_ICO, "Základní škola a mateřská škola Ukázkov, příspěvková organizace", "331", "2003-01-01", KOD_OBCE),
+        "70000003": _subject("70000003", "Mateřská škola Pohádka, příspěvková organizace", "331", "2003-01-01", KOD_OBCE),
+        "70000008": _subject("70000008", "Základní škola Ukázkov Nový, příspěvková organizace", "331", "2001-01-01", "888888"),
         "44444444": _subject("44444444", "Světla Rychle s.r.o.", "112", _d(90 + 200)),
     }
 
@@ -184,6 +186,32 @@ def fake_stream(url):
     raise ValueError(f"demo: neznámý soubor {url}")
 
 
+# InspIS PORTÁL ČŠI: REDIZO -> (IČO, název, druh A/B, obec, ulice, web, e-mail)
+CSI = {
+    "600000001": (SKOLA_ICO, "Základní škola a mateřská škola Ukázkov, příspěvková organizace", "A", "Ukázkov", "Školní 1", "https://skola.demo", "info@skola.demo"),
+    "600000002": (SKOLA_ICO, "Základní škola a mateřská škola Ukázkov, příspěvková organizace", "B", "Ukázkov", "Školní 1", "https://skola.demo", "info@skola.demo"),
+    "600000003": ("70000003", "Mateřská škola Pohádka, příspěvková organizace", "A", "Ukázkov", "Pohádková 3", "", ""),
+    "600000008": ("70000008", "Základní škola Ukázkov Nový, příspěvková organizace", "B", "Ukázkov Nový", "Nová 8", "down.demo", ""),
+}
+
+
+def _csi_search(form):
+    def match(r):
+        ico, name, druh, city, *_ = CSI[r]
+        return ((not form.get("a03ICO") or form["a03ICO"] == ico) and (not form.get("a17UIVCode") or form["a17UIVCode"] == druh)
+                and (not form.get("a03City") or form["a03City"].lower() in city.lower()))
+    ids = [r for r in CSI if match(r)] if form.get("page") == "1" else []  # page=0 vrací jen hlavičku, jako skutečný portál
+    rows = "".join(f'<tr><td><a class="instLink" href="/School/{r}">{CSI[r][1].replace("á", "&#225;")}</a></td><td>{CSI[r][3]}</td><td>{CSI[r][4]}</td></tr>' for r in ids)
+    return f'<div class="schoolSearchCount">Bylo nalezeno <strong>{len(ids)}</strong> škol.</div><table><tr><th>Název školy</th></tr>{rows}</table>'
+
+
+def _csi_profile(redizo):
+    ico, name, _, city, street, web, email = CSI[redizo]
+    return _html(f"{name} | Portál ČŠI", f"<p>Název školy: {name} Adresa školy: Ulice: {street} Obec: {city} Kraj: Demo PSČ: 123 45 Ředitel: Mgr. Demo "
+                 f"Kontakt na školu Telefon: 123 456 789 Email: {email} Web: {web} IČ: {ico} RED-IZO: {redizo} Zřizovatel: Obec Ukázkov "
+                 f"Typ zřizovatele: Obec IZO: 1</p>")
+
+
 def _html(title, body, links=()):
     a = "".join(f'<a href="{h}">{t}</a> ' for h, t in links)
     return f"<html><head><title>{title}</title></head><body><nav>{a}</nav><main>{body}</main><script>var x='skolni rad';</script></body></html>"
@@ -192,6 +220,14 @@ def _html(title, body, links=()):
 def fake_page(url, form=None):
     p = urllib.parse.urlparse(url)
     host, path = p.netloc, p.path.rstrip("/") or "/"
+    if host == "portal.csicr.cz":
+        from . import net
+        if path == "/Search/SchoolSearch" and form is not None:
+            return url, _csi_search(form)
+        m = re.fullmatch(r"/School/(\d+)", path)
+        if m and m.group(1) in CSI:
+            return url, _csi_profile(m.group(1))
+        raise net.ApiError("Web vrátil HTTP 404", 404)
     if host == "www.hlidacstatu.cz":
         ms = re.fullmatch(r"/[Ss]ubjekt/(\d{8})", path)
         if ms and ms.group(1) in WEBS:

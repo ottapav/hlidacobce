@@ -6,10 +6,9 @@ Spouští se ručně na /api/selftest; nic neběží periodicky.
 import io
 import re
 import time
-import urllib.parse
 from datetime import date, timedelta
 
-from . import ares, contracts, csu, elections, funding, hlidac, net, schools, webcheck
+from . import ares, contracts, csi, csu, elections, funding, hlidac, net, schools, webcheck
 from .htmlutil import parse_html
 from .util import find_first, norm_ico
 
@@ -114,93 +113,29 @@ def _ares(ico, kod):
     return [_step("ARES: základní údaje", basic), _step("ARES: příspěvkové organizace se sídlem v obci", seat)]
 
 
-def _web(ico, name):
+def _web(ico, name, kind="obec"):
     def run():
-        cands, errors = webcheck._candidates(ico)
+        cands, errors = webcheck._candidates(ico, kind)
         return {"candidates": {h: {"url": u, "trusted_wikidata": t} for h, (u, t) in cands.items()}, "source_errors": errors,
-                "verdict": webcheck.find_site(ico, name)}
+                "verdict": webcheck.find_site(ico, name, kind)}
     return _step("Web: kandidáti a ověření (Wikidata + Hlídač)", run)
 
 
-CSI_PORTAL = "https://portal.csicr.cz/"
-CSI_CSV = "https://opendata.csicr.cz/Transformation/Download/137"  # otevřená data ČŠI: inspekční zprávy (REDIZO, Jmeno, DatumOd, DatumDo, LinkIZ, PortalLink)
-
-
-def _csi():
-    """Průzkum ČŠI: (1) úvodní stránka InspIS PORTÁLU, (2) začátek CSV s inspekčními zprávami, (3) profil jedné školy z PortalLink
-    – hledáme kontakty a web a způsob, jak najít školy podle obce a typu zařízení."""
-    def portal():
-        final, html = net.fetch_page(CSI_PORTAL)
-        p = parse_html(html)
-        return {"final_url": final, "title": p.title, "html_chars": len(html), "text_start": " ".join(p.parts)[:500],
-                "links": [f"{h} | {t[:40]}" for h, t in p.links[:40]]}
-
-    def csv_head():
-        with net.open_stream(CSI_CSV, timeout=30) as r:
-            raw = r.read(3000)
-        return {"bytes_read": len(raw), "start": raw.decode("utf-8", "replace")[:1500]}
-
-    def form():
-        final, html = net.fetch_page(CSI_PORTAL + "Search/School")
-        p = parse_html(html)
-        return {"final_url": final, "title": p.title, "forms": [
-            {"action": f["action"], "method": f["method"],
-             "fields": [{"tag": x["tag"], "name": x["name"], "type": x["type"], "value": x["value"][:40],
-                         "options": [f"{v}={t}" for v, t in x["options"][:25]]} for x in f["fields"] if x["name"] and not x["name"].startswith(("Answer_", "start_", "end_", "txt_"))]}
-            for p_ in [p] for f in p_.forms]}
-
-    def search():
-        """Zkusí vyhledání škol ve více variantách (číslo stránky, totalFound) podle obce a podle IČO, ať je jasné, co vrátí řádky tabulky."""
-        _, html = net.fetch_page(CSI_PORTAL + "Search/School")
-        f = parse_html(html).forms[0]
-        base = {x["name"]: x["value"] for x in f["fields"] if x["name"] and x["tag"] == "input" and x["type"] == "hidden"
-                and not x["name"].startswith("Answer_") and x["name"] not in ("Lat", "Lng", "PouzeSkolySVyplnenymProfilem")}
-        base["PouzeSkolySVyplnenymProfilem"] = "false"
-        url = urllib.parse.urljoin(CSI_PORTAL + "Search/School", f["action"])
-        try:
-            ms_ico = next(e["ico"] for e in schools.schools_from_hlidac(DEFAULT_ICO) if "ms" in e["kinds"])
-        except (StopIteration, net.ApiError, ValueError):
-            ms_ico = ""
-        variants = {
-            "obec+MŠ, page=1": {"a03City": "Velký Osek", "a17UIVCode": "A", "page": "1"},
-            "obec+MŠ, page=1, totalFound=1": {"a03City": "Velký Osek", "a17UIVCode": "A", "page": "1", "totalFound": "1"},
-            "obec+MŠ, page=0, totalFound=1": {"a03City": "Velký Osek", "a17UIVCode": "A", "page": "0", "totalFound": "1"},
-            "obec bez druhu, page=1": {"a03City": "Velký Osek", "page": "1"},
-            "obec+ZŠ, page=1": {"a03City": "Velký Osek", "a17UIVCode": "B", "page": "1"},
-            f"IČO MŠ {ms_ico}, page=1": {"a03ICO": ms_ico, "page": "1"},
-        }
-        out = {}
-        for name, extra in variants.items():
-            try:
-                _, h = net.fetch_page(url, form={**base, **extra})
-                pp = parse_html(h)
-                links = [f"{hh} | {t[:60]}" for hh, t in pp.links if re.search(r"School", hh or "", re.I)]
-                out[name] = {"chars": len(h), "text": " ".join(pp.parts)[:300], "school_links": links[:5],
-                             "row_html": h[h.find("</tr>"):][:900] if "</tr>" in h else ""}
-            except (net.ApiError, ValueError) as ex:
-                out[name] = {"error": str(ex)}
-        return out
-
-    def profile():
-        """Profil školy podle REDIZO z CSV (https://portal.csicr.cz/School/REDIZO)."""
-        with net.open_stream(CSI_CSV, timeout=30) as r:
-            raw = r.read(6000).decode("utf-8", "replace")
-        m = re.search(r"https?://portal\.csicr\.cz/School/\d+", raw)
-        if not m:
-            return {"found_link": None, "csv_start": raw[:300]}
-        final, html = net.fetch_page(m.group(0))
-        p = parse_html(html)
-        text = " ".join(p.parts)
-        return {"profile_url": m.group(0), "final_url": final, "title": p.title, "html_chars": len(html), "text": text[:1500],
-                "external_links": [f"{h} | {t[:40]}" for h, t in p.links if re.match(r"https?://", h or "", re.I) and "csicr.cz" not in h][:10],
-                "emails_or_web": re.findall(r"[\w.-]+@[\w.-]+|www\.[\w./-]+", text)[:10]}
-    return [_step("ČŠI: úvodní stránka InspIS PORTÁLu", portal), _step("ČŠI: formulář vyhledávání škol", form), _step("ČŠI: zkušební vyhledání (Velký Osek, MŠ)", search), _step("ČŠI: otevřená data – začátek CSV inspekčních zpráv", csv_head),
-            _step("ČŠI: profil školy z PortalLink", profile)]
+def _csi_app(ico):
+    """Přímé zkouška modulu ČŠI tak, jak ho používá aplikace: školy a školky obce a web první z nich podle IČO."""
+    def kind_step(kind):
+        def run():
+            found = csi.schools(ico, kind)
+            sample = found[0]["ico"] if found else ""
+            return {"count": len(found), "schools": [{k: e[k] for k in ("ico", "name", "red_izo", "web")} for e in found[:6]],
+                    "web_by_ico": csi.websites_by_ico(sample) if sample else None}
+        return run
+    return [_step("ČŠI (aplikace): mateřské školy obce", kind_step("ms")), _step("ČŠI (aplikace): základní školy obce", kind_step("zs"))]
 
 
 def selftest(ico=DEFAULT_ICO, only=""):
-    if only == "csi":  # rychlý průzkum jen ČŠI
-        steps = _csi()
+    if only == "csi":  # rychlá zkouška jen ČŠI
+        steps = _csi_app(norm_ico(ico) or DEFAULT_ICO)
         return {"only": "csi", "ok": sum(1 for s in steps if s["ok"]), "failed": sum(1 for s in steps if not s["ok"]), "steps": steps}
     ico = norm_ico(ico) or DEFAULT_ICO
     steps = _ares(ico, "0")[:1]
@@ -213,5 +148,5 @@ def selftest(ico=DEFAULT_ICO, only=""):
     if kod:
         steps += _volby(kod) + _csu(kod)
     steps.append(_web(ico, steps[0].get("name", "")))
-    steps += _csi()
+    steps += _csi_app(ico)
     return {"ico": ico, "kod_obce": kod, "demo": net.DEMO, "ok": sum(1 for s in steps if s["ok"]), "failed": sum(1 for s in steps if not s["ok"]), "steps": steps}

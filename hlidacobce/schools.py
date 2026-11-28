@@ -1,10 +1,10 @@
 """Školy a školky zřizované obcí: zjišťují se automaticky, nic se nezadává ručně.
 
-Zdroje v pořadí: (1) Hlídač státu – stránka Vazby obce (podřízené organizace), (2) ARES – příspěvkové organizace se sídlem v obci.
-Oba jsou ověřeny naživo. Rejstřík škol MŠMT jsem odstranil: soubor s otevřenými daty je z cloudu nedostupný (HTTP 403/404)."""
+Zdroje v pořadí: (1) Česká školní inspekce (InspIS PORTÁL) podle obce a druhu zařízení, (2) Hlídač státu – stránka Vazby obce
+(podřízené organizace), (3) ARES – příspěvkové organizace se sídlem v obci. Všechny jsou ověřeny naživo. Rejstřík škol MŠMT jsem odstranil: soubor s otevřenými daty je z cloudu nedostupný (HTTP 403/404)."""
 import re
 
-from . import ares, net
+from . import ares, csi, net
 from .htmlutil import parse_html
 from .util import fold, norm_ico
 
@@ -51,13 +51,17 @@ def schools_from_ares(obec_ico):
     return out
 
 
+SOURCES = (("ČŠI", csi.schools),
+           ("Hlídač státu", lambda ico, kind: [e for e in schools_from_hlidac(ico) if kind in e["kinds"]]),
+           ("ARES", lambda ico, kind: [e for e in schools_from_ares(ico) if kind in e["kinds"]]))
+
+
 def schools_for_obec(obec_ico, kind):
-    """Školy (kind='zs') nebo školky (kind='ms') obce. Zdroje v pořadí: Hlídač státu (podřízené organizace),
-    ARES (příspěvkové organizace se sídlem v obci). Když žádný nic nenajde, chyba obsahuje důvody."""
+    """Školy (kind='zs') nebo školky (kind='ms') obce; zdroje viz začátek souboru. Když žádný nic nenajde, chyba obsahuje důvody."""
     problems = []
-    for name, fn in (("Hlídač státu", schools_from_hlidac), ("ARES", schools_from_ares)):
+    for name, fn in SOURCES:
         try:
-            found = [e for e in fn(obec_ico) if kind in e["kinds"]]
+            found = fn(obec_ico, kind)
         except (net.ApiError, ValueError) as ex:
             problems.append(f"{name}: {ex}")
             continue

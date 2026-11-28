@@ -13,7 +13,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from . import __version__, ares, csu, diag, hlidac, net, tabs
 
 STATIC = os.path.join(os.path.dirname(__file__), "static")
-TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "application/javascript; charset=utf-8"}
+TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "application/javascript; charset=utf-8",
+         ".png": "image/png", ".ico": "image/x-icon"}
 ICO_RE = re.compile(r"^\d{6,8}$")
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
@@ -91,6 +92,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if u.path in ("/", "/index.html"):
                 return self._static("index.html")
+            if u.path == "/favicon.ico":
+                return self._static("favicon.ico")
             if u.path.startswith("/static/"):
                 return self._static(u.path[len("/static/"):])
             if u.path == "/healthz":

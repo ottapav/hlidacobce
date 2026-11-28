@@ -6,7 +6,7 @@ Je to heuristika: hledá klíčová slova v textu stránek a odkazů. "Nenalezen
 import re
 import time
 import urllib.parse
-from . import net, wikidata
+from . import csi, net, wikidata
 from .cards import card, cell_link, table, today_str
 from .htmlutil import parse_html
 from .util import fold
@@ -80,8 +80,9 @@ def _bare_host(url):
     return (urllib.parse.urlparse(url).hostname or "").lower().removeprefix("www.")
 
 
-def _candidates(ico):
-    """Kandidáti na web: {holý host: (url, důvěryhodný)}. Zdroje: Wikidata podle IČO (důvěryhodné, shoda podle identifikátoru) a odkazy
+def _candidates(ico, kind=""):
+    """Kandidáti na web: {holý host: (url, důvěryhodný)}. Zdroje: Wikidata podle IČO a u škol profil v InspIS PORTÁLu ČŠI podle IČ
+    (důvěryhodné, shoda podle identifikátoru) a odkazy
     na stránce subjektu na Hlídači státu (bez popisků; mimo sociální sítě, reklamy a poskytovatele dat). Vrací (kandidáti, chyby zdrojů)."""
     cands, errors = {}, []
     try:
@@ -90,6 +91,13 @@ def _candidates(ico):
                 cands.setdefault(_bare_host(url), (url, True))
     except (net.ApiError, KeyError, TypeError, ValueError) as ex:
         errors.append(f"Wikidata: {ex}")
+    if kind in csi.DRUH:
+        try:
+            for url in csi.websites_by_ico(ico):
+                if not NOT_SITE.search(_bare_host(url)):
+                    cands.setdefault(_bare_host(url), (url, True))
+        except (net.ApiError, ValueError) as ex:
+            errors.append(f"ČŠI: {ex}")
     try:
         _, html = net.fetch_page(HLIDAC_SUBJEKT.format(ico=ico))
         for href, _label in parse_html(html).links:
@@ -105,17 +113,17 @@ def _candidates(ico):
     return cands, errors
 
 
-def find_site(ico, name):
+def find_site(ico, name, kind=""):
     """Spolehlivě zjistí web subjektu, nebo řekne, proč ne. Vrací dict {status, url, candidate, reason}.
 
     Kandidáty viz `_candidates`. Přijme se jen web, na jehož úvodní stránce je rozlišující slovo z názvu subjektu nebo jeho IČO,
     a to právě jeden. Víc potvrzených různých webů = nejednoznačné, žádný potvrzený = nepřiřadí se. Nedostupný web se hlásí jako chyba
     jen tehdy, když pochází z důvěryhodného zdroje (Wikidata podle IČO)."""
-    cands, errors = _candidates(ico)
+    cands, errors = _candidates(ico, kind)
     if not cands:
         if errors:
             raise net.ApiError("; ".join(errors))
-        return {"status": "none", "url": None, "candidate": None, "reason": "Žádný zdroj (Wikidata, Hlídač státu) u subjektu neuvádí webovou stránku."}
+        return {"status": "none", "url": None, "candidate": None, "reason": "Žádný zdroj (Wikidata, ČŠI, Hlídač státu) u subjektu neuvádí webovou stránku."}
     tokens = name_tokens(name)
     ok, problems, trusted_down = [], [], None
     for host, (cand, trusted) in list(cands.items())[:MAX_CANDIDATES]:
@@ -147,7 +155,7 @@ def web_cards_for_ico(ico, kind, name=""):
     """Karty kontroly webu. Adresu webu najde sama; když si není jistá, napíše to a web nekontroluje."""
     title = "Web a povinně zveřejňované informace"
     try:
-        r = find_site(ico, name)
+        r = find_site(ico, name, kind)
     except (net.ApiError, ValueError) as ex:
         return [card(title, SRC, "error", today_str(), f"Web se nepodařilo dohledat (Hlídač státu: {ex}).")]
     if r["status"] == "unreachable":
