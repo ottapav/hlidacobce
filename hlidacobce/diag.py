@@ -128,7 +128,8 @@ def _csi_app(ico):
             found = csi.schools(ico, kind)
             sample = found[0]["ico"] if found else ""
             return {"count": len(found), "schools": [{k: e[k] for k in ("ico", "name", "red_izo", "web")} for e in found[:6]],
-                    "web_by_ico": csi.websites_by_ico(sample) if sample else None}
+                    "web_by_ico": csi.websites_by_ico(sample) if sample else None,
+                    "web_verdict": webcheck.find_site(sample, found[0]["name"], kind) if sample else None}
         return run
     return [_step("ČŠI (aplikace): mateřské školy obce", kind_step("ms")), _step("ČŠI (aplikace): základní školy obce", kind_step("zs"))]
 
